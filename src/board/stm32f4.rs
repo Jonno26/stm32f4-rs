@@ -1,5 +1,4 @@
 pub use defmt::*;
-pub use embassy_executor::Spawner;
 pub use embassy_stm32::{
     Config, Peri, PeripheralType, Peripherals, bind_interrupts, dma,
     gpio::{AnyPin, Level, Output, Speed},
@@ -18,7 +17,7 @@ pub use embassy_stm32::{
 
 pub use embassy_time::Timer;
 
-use crate::prelude::*;
+// use crate::prelude::*;
 
 bind_interrupts!(struct Irqs {
     I2C2_EV => embassy_stm32::i2c::EventInterruptHandler<I2C2>;
@@ -43,6 +42,7 @@ pub struct STM32F4<'a> {
     pub m10_reset: Output<'a>,
     /// GPS, IMU, EEPROM, TEMP & HUMIDITY sensor
     pub internal_i2c: I2c<'a, Async, Master>,
+    // Routed to headers
     pub external_i2c: I2c<'a, Async, Master>,
     // pub uart1: Uart<'a, Blocking>,
     pub usb_otg_fs: Peri<'a, USB_OTG_FS>,
@@ -59,7 +59,8 @@ impl<'a> STM32F4<'a> {
         let internal_i2c = I2c::new(
             p.I2C1, p.PB6, p.PB7, p.DMA1_CH1, p.DMA1_CH0, Irqs, i2c_config,
         );
-        let i2c_config = I2cConfig::default();
+        let mut i2c_config = I2cConfig::default();
+        i2c_config.frequency = Hertz::khz(400);
         let external_i2c = I2c::new(
             p.I2C2, p.PB10, p.PB9, p.DMA1_CH7, p.DMA1_CH2, Irqs, i2c_config,
         );

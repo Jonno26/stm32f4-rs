@@ -19,6 +19,7 @@ pub trait Channel {
     async fn write_all(&mut self, buf: &[u8]) -> Result<(), ChannelError>;
 
     async fn read_exact(&mut self, mut out: &mut [u8]) -> Result<(), ChannelError> {
+        // keep reading till the buffer is full
         while !out.is_empty() {
             let n = self.read(out).await?;
 
@@ -39,27 +40,25 @@ pub async fn read_frame<C: Channel>(
     channel: &mut C,
     command: &mut u8,
     payload: &mut [u8; MAX_PAYLOAD],
-) -> Result<usize, FrameError> {
+) -> Result<usize, ChannelError> {
     // Header: magic, two-byte payload length, command.
     let mut header = [0u8; 4];
     channel.read_exact(&mut header).await?;
 
     if header[0] != MAGIC {
-        return Err(FrameError::BadMagic);
+        return Err(ChannelError::FrameError(FrameError::BadMagic));
     }
     info!("received header: {}", header);
 
     let payload_len = u16::from_be_bytes([header[1], header[2]]) as usize;
     if payload_len > payload.len() {
-        return Err(FrameError::PayloadTooLarge);
+        return Err(ChannelError::FrameError(FrameError::PayloadTooLarge));
     }
 
     *command = header[3];
     let c = Command::convert_from(*command);
 
     channel.read_exact(&mut payload[..payload_len]).await?;
-
-    info!("received payload: {}", payload[..payload_len]);
 
     Ok(payload_len)
 }
@@ -90,7 +89,7 @@ pub async fn send_nack<C: Channel>(channel: &mut C) -> Result<(), ChannelError> 
 
 #[derive(Debug)]
 pub enum FrameError {
-    Channel(ChannelError),
+    // Channel(ChannelError),
     BadMagic,
     PayloadTooLarge,
 }
@@ -100,11 +99,18 @@ pub enum ChannelError {
     USB,
     UART,
     RTT,
+    FrameError(FrameError),
 }
 
-impl From<ChannelError> for FrameError {
-    fn from(error: ChannelError) -> Self {
-        Self::Channel(error)
+// impl From<ChannelError> for FrameError {
+//     fn from(error: ChannelError) -> Self {
+//         Self::Channel(error)
+//     }
+// }
+
+impl From<FrameError> for ChannelError {
+    fn from(value: FrameError) -> Self {
+        ChannelError::FrameError(value)
     }
 }
 
@@ -113,18 +119,18 @@ where
     BUS: embedded_hal_async::i2c::Error,
 {
     fn from(value: ChannelError) -> Self {
-        BoardError::ChannelError
+        BoardError::ChannelError(value)
     }
 }
 
-impl<BUS> From<FrameError> for BoardError<BUS>
-where
-    BUS: embedded_hal_async::i2c::Error,
-{
-    fn from(value: FrameError) -> Self {
-        BoardError::ChannelFrameError
-    }
-}
+// impl<BUS> From<FrameError> for BoardError<BUS>
+// where
+//     BUS: embedded_hal_async::i2c::Error,
+// {
+//     fn from(value: FrameError) -> Self {
+//         BoardError::ChannelFrameError
+//     }
+// }
 
 impl From<EndpointError> for ChannelError {
     fn from(_value: EndpointError) -> Self {

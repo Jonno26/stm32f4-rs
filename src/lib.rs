@@ -25,8 +25,7 @@ pub use ublox::{
 };
 
 // use core::error::Error;
-use core::fmt::{self, Display};
-use defmt::*;
+use defmt::{debug, error, info, trace, warn};
 pub use embassy_embedded_hal::shared_bus::{I2cDeviceError, asynch::i2c::I2cDevice};
 pub use embassy_stm32::{
     Peri,
@@ -55,8 +54,7 @@ pub enum BoardError<BUS> {
     SpiError,
     I2CError(BUS),
     GpsError,
-    ChannelError,
-    ChannelFrameError,
+    ChannelError(ChannelError),
     Other,
 }
 

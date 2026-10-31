@@ -14,9 +14,13 @@ use embassy_time::{Delay, Timer};
 use embassy_usb::Builder;
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use embassy_usb::driver::EndpointError;
-use {defmt_rtt as _, panic_probe as _};
-
 pub use stm32f4_rs::prelude::*;
+
+use defmt_rtt as _;
+#[cfg(debug_assertions)]
+use panic_probe as _;
+#[cfg(not(debug_assertions))]
+use panic_reset as _;
 
 bind_interrupts!(struct Irqs {
     OTG_FS => usb::InterruptHandler<peripherals::USB_OTG_FS>;
@@ -119,14 +123,19 @@ async fn wait_for_command(
     let mut command = 0;
     let mut payload = [0u8; MAX_PAYLOAD];
 
-    let payload_len = read_frame(channel, &mut command, &mut payload).await?;
+    loop {
+        let payload_len = read_frame(channel, &mut command, &mut payload).await?;
+        info!("received payload: {}", payload[..payload_len]);
 
-    let x = Command::convert_from(command);
-    if x == Command::UnknownCommand {
-        send_nack(channel).await?;
-    } else {
-        // received a valid command
-        send_ack(channel).await?;
+        let x = Command::convert_from(command);
+        if x == Command::UnknownCommand {
+            send_nack(channel).await?;
+        } else {
+            // received a valid command
+            send_ack(channel).await?;
+        }
+
+        // Do something based on command received
     }
 
     Ok(())

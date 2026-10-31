@@ -28,8 +28,8 @@ impl<'d, D: embassy_usb::driver::Driver<'d>> Usb<'d, D> {
 }
 
 impl<'d, D: embassy_usb::driver::Driver<'d>> Channel for Usb<'d, D> {
-    async fn read(&mut self, out: &mut [u8]) -> Result<usize, ChannelError> {
-        if out.is_empty() {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ChannelError> {
+        if buf.is_empty() {
             return Ok(0);
         }
 
@@ -41,9 +41,9 @@ impl<'d, D: embassy_usb::driver::Driver<'d>> Channel for Usb<'d, D> {
         }
 
         let available = self.rx_len - self.rx_pos;
-        let count = core::cmp::min(out.len(), available);
+        let count = core::cmp::min(buf.len(), available);
 
-        out[..count].copy_from_slice(&self.rx[self.rx_pos..self.rx_pos + count]);
+        buf[..count].copy_from_slice(&self.rx[self.rx_pos..self.rx_pos + count]);
         self.rx_pos += count;
 
         Ok(count)

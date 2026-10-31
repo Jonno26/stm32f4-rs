@@ -16,7 +16,11 @@ use embassy_time::{Delay, Timer};
 use static_cell::StaticCell;
 pub use stm32f4_rs::prelude::*;
 
-use {defmt_rtt as _, panic_probe as _};
+use defmt_rtt as _;
+#[cfg(debug_assertions)]
+use panic_probe as _;
+#[cfg(not(debug_assertions))]
+use panic_reset as _;
 
 static I2C_BUS: StaticCell<Mutex<NoopRawMutex, I2c<'static, Async, Master>>> = StaticCell::new();
 

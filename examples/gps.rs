@@ -16,7 +16,11 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
 use static_cell::StaticCell;
 
-use {defmt_rtt as _, panic_probe as _};
+use defmt_rtt as _;
+#[cfg(debug_assertions)]
+use panic_probe as _;
+#[cfg(not(debug_assertions))]
+use panic_reset as _;
 
 static I2C_BUS: StaticCell<Mutex<NoopRawMutex, I2c<'static, Async, Master>>> = StaticCell::new();
 
@@ -24,14 +28,36 @@ pub type AsyncI2cDevice<'a> =
     I2cDevice<'a, NoopRawMutex, embassy_stm32::i2c::I2c<'a, mode::Async, i2c::mode::Master>>;
 
 #[embassy_executor::main]
-async fn application(_spawner: Spawner) {
-    let ret = main(_spawner).await;
-
-    match ret {
+async fn spawner(_spawner: Spawner) {
+    let x = main(_spawner).await;
+    match x {
         Ok(_) => {}
-        Err(e) => {
-            error!("Ran into an error")
-        }
+        Err(e) => match e {
+            BoardError::SpiError => error!("{}", e),
+            BoardError::Other => error!("{}", e),
+            BoardError::I2CError(bus_error) => {
+                error!("{}", e);
+                let bus_error_kind = bus_error.kind();
+                match bus_error_kind {
+                    embedded_hal::i2c::ErrorKind::ArbitrationLoss => error!("i2c arbitration loss"),
+                    embedded_hal::i2c::ErrorKind::NoAcknowledge(_) => error!("i2c nack"),
+                    embedded_hal::i2c::ErrorKind::Other => error!("other i2c error"),
+                    embedded_hal::i2c::ErrorKind::Overrun => error!("i2c overrun error"),
+                    embedded_hal::i2c::ErrorKind::Bus => error!("i2c bus error"),
+                    _ => {}
+                }
+            }
+            BoardError::GpsError => error!("{}", e),
+            BoardError::ChannelError(f) => {
+                // error!("{}", e);
+                match f {
+                    ChannelError::FrameError(_) => error!("channel frame error"),
+                    ChannelError::RTT => error!("RTT channel error"),
+                    ChannelError::USB => error!("USB channel error"),
+                    ChannelError::UART => error!("UART channel error"),
+                }
+            }
+        },
     }
 }
 
