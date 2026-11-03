@@ -75,37 +75,43 @@ async fn main<'a>(_spawner: Spawner) -> BoardResult<(), I2cDeviceError<i2c::Erro
 
     // i2c = helpers::i2c_scanner(i2c);
 
-    // UBX NAV-PVT poll request format
-    // let poll_pvt: [u8; 8] = [
-    //     0xB5,
-    //     0x62, // sync chars
-    //     MonVer::CLASS,
-    //     MonVer::ID, // class = NAV, id = PVT
-    //     0x00,
-    //     0x00, // payload length = 0
-    //     0x0E,
-    //     0x34, // checksum
-    // ];
+    let max_m10s = MaxM10s::new(gps_i2c);
+    let mut driver = MaxM10sDriver::new(max_m10s);
 
-    // Initialize the parser
-    // let mut parser: Parser<ublox::FixedBuffer<2048>, Proto33> = Parser::new_fixed();
-    // let mut parser = ParserBuilder::new()
-    //     .with_protocol::<Proto33>()
-    //     .with_fixed_buffer::<2048>();
+    // UBX-CFG-VALSET example: enable I2C extended timeout.
+    // Key 0x10510002 is CFG-I2C-EXTENDEDTIMEOUT; value 1 is L (true).
+    // let cfg_data = [
+    //     0x02, 0x00, 0x51, 0x10, // key ID 0x10510002, little-endian
+    //     0x01, // value: enabled
+    // ];
+    // driver
+    //     .send_cfg_valset(CfgValSetLayers::RAM, &cfg_data)
+    //     .await?;
+
+    driver.get_version().await?;
+    // driver
+    //     .send_ubx_message(MonVer::CLASS, MonVer::ID, &[])
+    //     .await?;
 
     // let mut r_buf: [u8; 2] = [0; 2];
-    // let write_buf = [MAX_M10S_NUM_BYTES_HIGH_ADDR];
-    // let mut buf: [u8; 256] = [0; 256];
+    // self.i2c
+    //     .blocking_write_read(MAX_M10S_ADDRESS, &write_buf, &mut r_buf)
+    //     .unwrap();
 
-    let mut max_m10s = MaxM10s::new(gps_i2c);
+    // MaxM10sI2cHal::random_address_read(
+    //     &mut max_m10s,
+    //     MAX_M10S_NUM_BYTES_HIGH_ADDR,
+    //     &mut r_buf,
+    // ).await?;
 
-    max_m10s.get_version().await?;
+    // let bytes_avail: u16 = u16::from_be_bytes(r_buf);
+    // info!("bytes_available: {:?}", bytes_avail);
 
     loop {
-        max_m10s.get_pvt().await?;
+        // driver.get_pvt().await?;
         // Timer::after(Duration::from_millis(1000)).await;
-        // max_m10s.get_sec_sig_msg().await?;
-        // max_m10s.get_navsat().await?;
-        Timer::after(Duration::from_millis(1000)).await;
+        // driver.get_sec_sig_msg().await?;
+        // driver.get_navsat().await?;
+        // Timer::after(Duration::from_millis(1000)).await;
     }
 }

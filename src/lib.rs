@@ -93,6 +93,15 @@ where
     }
 }
 
+impl<BUS> From<MaxM10sConfigError<BUS>> for BoardError<BUS> {
+    fn from(value: MaxM10sConfigError<BUS>) -> Self {
+        match value {
+            MaxM10sConfigError::I2c(error) => BoardError::I2CError(error),
+            MaxM10sConfigError::PayloadTooLarge => BoardError::Other,
+        }
+    }
+}
+
 // impl From<I2cError> for BoardError {
 //     fn from(value: I2cError) -> Self {
 //         match value {
