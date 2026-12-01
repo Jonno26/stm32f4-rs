@@ -102,12 +102,6 @@ pub enum ChannelError {
     FrameError(FrameError),
 }
 
-// impl From<ChannelError> for FrameError {
-//     fn from(error: ChannelError) -> Self {
-//         Self::Channel(error)
-//     }
-// }
-
 impl From<FrameError> for ChannelError {
     fn from(value: FrameError) -> Self {
         ChannelError::FrameError(value)
@@ -122,15 +116,6 @@ where
         BoardError::ChannelError(value)
     }
 }
-
-// impl<BUS> From<FrameError> for BoardError<BUS>
-// where
-//     BUS: embedded_hal_async::i2c::Error,
-// {
-//     fn from(value: FrameError) -> Self {
-//         BoardError::ChannelFrameError
-//     }
-// }
 
 impl From<EndpointError> for ChannelError {
     fn from(_value: EndpointError) -> Self {

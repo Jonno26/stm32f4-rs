@@ -1,19 +1,17 @@
 #![no_std]
 #![no_main]
+pub use stm32f4_rs::prelude::*;
 
+use defmt::*;
+use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
+use embassy_executor::Spawner;
 use embassy_stm32::{
     i2c::{self, MultiMaster},
     mode,
 };
-use embassy_time::{Duration, Timer};
-pub use stm32f4_rs::prelude::*;
-
-use defmt::*;
-use embassy_executor::Spawner;
-
-use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
+use embassy_time::{Duration, Timer};
 use static_cell::StaticCell;
 
 use defmt_rtt as _;
@@ -75,43 +73,102 @@ async fn main<'a>(_spawner: Spawner) -> BoardResult<(), I2cDeviceError<i2c::Erro
 
     // i2c = helpers::i2c_scanner(i2c);
 
-    let max_m10s = MaxM10s::new(gps_i2c);
-    let mut driver = MaxM10sDriver::new(max_m10s);
+    let m10s_base = MaxM10s::new(gps_i2c);
+    let mut m10s = MaxM10sDriver::new(m10s_base);
+
+    // UBX-CFG-VALGET example: read CFG-HW-RF_LNA_MODE from the default layer.
+    // Key 0x20A30057 is CFG-HW-RF_LNA_MODE and is an E1 type:
+    // 0 = NORMAL, 1 = LOWGAIN, 2 = BYPASS.
+    const LNA_MODE_KEY: u32 = 0x20a30057;
+    let cfg_response = m10s
+        .get_cfg_valset(CfgValGetLayers::DEFAULT, &[LNA_MODE_KEY])
+        .await?;
+    info!(
+        "CFG response: version={}, position={}, entries={}",
+        cfg_response.version, cfg_response.position, cfg_response.cfg_data_len
+    );
 
     // UBX-CFG-VALSET example: enable I2C extended timeout.
     // Key 0x10510002 is CFG-I2C-EXTENDEDTIMEOUT; value 1 is L (true).
     // let cfg_data = [
     //     0x02, 0x00, 0x51, 0x10, // key ID 0x10510002, little-endian
-    //     0x01, // value: enabled
+    //     0x01,                     // value: enabled
     // ];
-    // driver
+    // m10s
     //     .send_cfg_valset(CfgValSetLayers::RAM, &cfg_data)
     //     .await?;
 
-    driver.get_version().await?;
-    // driver
-    //     .send_ubx_message(MonVer::CLASS, MonVer::ID, &[])
-    //     .await?;
+    // UBX-CFG-RST example: controlled software reset with hot start.
+    // The reset payload is navBbrMask=0 (hot start), resetMode=1 (controlled
+    // software reset), reserved=0. UBX-CFG-RST is not normally acknowledged.
+    // let reset_payload = [0x00, 0x00, 0x01, 0x00];
+    // m10s.send_ubx_message(0x06, 0x04, &reset_payload).await?;
 
-    // let mut r_buf: [u8; 2] = [0; 2];
-    // self.i2c
-    //     .blocking_write_read(MAX_M10S_ADDRESS, &write_buf, &mut r_buf)
-    //     .unwrap();
-
-    // MaxM10sI2cHal::random_address_read(
-    //     &mut max_m10s,
-    //     MAX_M10S_NUM_BYTES_HIGH_ADDR,
-    //     &mut r_buf,
-    // ).await?;
-
-    // let bytes_avail: u16 = u16::from_be_bytes(r_buf);
-    // info!("bytes_available: {:?}", bytes_avail);
+    m10s.get_version().await?;
 
     loop {
-        // driver.get_pvt().await?;
-        // Timer::after(Duration::from_millis(1000)).await;
-        // driver.get_sec_sig_msg().await?;
-        // driver.get_navsat().await?;
-        // Timer::after(Duration::from_millis(1000)).await;
+        let nav_pvt = m10s.get_pvt().await?;
+        info!("================================");
+        info!("NAV PVT MESSAGE");
+        match nav_pvt.fix_type() {
+            ublox::GnssFixType::NoFix => info!("No Fix"),
+            ublox::GnssFixType::DeadReckoningOnly => info!("Dead Reckoning only"),
+            ublox::GnssFixType::Fix2D => info!("2D Fix"),
+            ublox::GnssFixType::Fix3D => info!("3D Fix"),
+            ublox::GnssFixType::GPSPlusDeadReckoning => {
+                info!("GNSS + dead reckoning combined")
+            }
+            ublox::GnssFixType::TimeOnlyFix => info!("Time only fix"),
+            _ => info!("Unknown fix type"),
+        }
+
+        info!("Ground Speed: {} [m/s]", nav_pvt.ground_speed_2d());
+        info!("Latitude: {} [degrees]", nav_pvt.latitude());
+        info!("Longitude: {} [degrees]", nav_pvt.longitude());
+        info!("Height: {} [m]", nav_pvt.height_msl());
+        info!(
+            "# of Satellites used in solution: {}",
+            nav_pvt.num_satellites()
+        );
+        info!(
+            "UTC Date: {}-{}-{}",
+            nav_pvt.year(),
+            nav_pvt.month(),
+            nav_pvt.day()
+        );
+        info!(
+            "UTC Time: {}:{}:{}",
+            nav_pvt.hour(),
+            nav_pvt.min(),
+            nav_pvt.sec()
+        );
+        info!(
+            "Horizontal Accuracy Estimate: {} [m]",
+            nav_pvt.horizontal_accuracy()
+        );
+        info!(
+            "Vertical Accuracy Estimate: {} [m]",
+            nav_pvt.vertical_accuracy()
+        );
+        info!("Time Accuracy Estimate: {} [ns]", nav_pvt.time_accuracy());
+
+        ////////////////////////////////////////
+
+        // info!("NAVSAT Message");
+        // let nav_sat = m10s.get_navsat().await?;
+        // info!("Number of SVs detected: {}, ", &nav_sat.num_svs());
+
+        // for sv in nav_sat.svs() {
+        //     let sv_id = sv.sv_id();
+        //     let gnss_id = sv.gnss_id();
+        //     let cno = sv.cno(); // Carrier-to-noise ratio (dBHz)
+
+        //     println!(
+        //         "GNSS: {:?}, SV ID: {}, Signal Strength (C/N0): {} dBHz",
+        //         gnss_id, sv_id, cno
+        //     );
+        // }
+        Timer::after(Duration::from_millis(1000)).await;
+        // m10s.get_sec_sig_msg().await?;
     }
 }

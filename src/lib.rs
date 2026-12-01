@@ -4,10 +4,13 @@ pub mod board;
 pub mod board_peripherals;
 pub mod channel;
 pub mod command;
+pub mod protocol;
+pub mod radio;
 pub use board::*;
 pub use board_peripherals::*;
 pub use channel::*;
 pub use command::*;
+pub use radio::*;
 // use embedded_hal::delay::DelayNs;
 
 pub mod prelude {
@@ -17,15 +20,16 @@ pub mod prelude {
 pub use ublox::{
     FixedBuffer, Parser, ParserBuilder, ParserError, UbxPacket, UbxPacketMeta,
     mon_ver::MonVer,
-    nav_pvt::proto33::NavPvt,
-    nav_sat::NavSat,
+    mon_ver::MonVerOwned,
+    nav_pvt::proto33::{NavPvt, NavPvtOwned},
+    nav_sat::{NavSat, NavSatOwned},
     proto33::{PacketRef, Proto33},
     rxm_cor::RxmCor,
-    sec_sig::{JammingState, SecSig, SpoofingState},
+    sec_sig::{JammingState, SecSig, SecSigOwned, SpoofingState},
 };
 
 // use core::error::Error;
-use defmt::{debug, error, info, trace, warn};
+pub use defmt::{debug, error, info, trace, warn};
 pub use embassy_embedded_hal::shared_bus::{I2cDeviceError, asynch::i2c::I2cDevice};
 pub use embassy_stm32::{
     Peri,
@@ -38,6 +42,7 @@ pub use embassy_stm32::{
 };
 pub use embassy_time::{Delay, Duration, Timer, block_for};
 pub use embedded_hal_async::i2c::{Error as I2cErrorEmbeddedHal, I2c as I2cAsync};
+use embedded_hal_async::spi::SpiDevice;
 
 /////////
 pub const MAX_M10S_ADDRESS: u8 = 0x42;
@@ -46,6 +51,10 @@ pub const MAX_M10S_NUM_BYTES_LOW_ADDR: u8 = 0xFE;
 pub const MAX_M10S_DATA_ADDR: u8 = 0xFF;
 pub const MAX_M10S_SYNC_BYTE1: u8 = 0xB5;
 pub const MAX_M10S_SYNC_BYTE2: u8 = 0x62;
+
+pub const RF_CHANNEL: u8 = 76;
+/// Node id of the example rx_node (gateway is `protocol::GATEWAY_ID`).
+pub const RX_NODE_ID: u8 = 0x01;
 
 pub type BoardResult<T, BUS> = Result<T, BoardError<BUS>>;
 
@@ -97,21 +106,22 @@ impl<BUS> From<MaxM10sConfigError<BUS>> for BoardError<BUS> {
     fn from(value: MaxM10sConfigError<BUS>) -> Self {
         match value {
             MaxM10sConfigError::I2c(error) => BoardError::I2CError(error),
-            MaxM10sConfigError::PayloadTooLarge => BoardError::Other,
+            MaxM10sConfigError::PayloadTooLarge => BoardError::GpsError,
+            MaxM10sConfigError::Parser(_) => BoardError::GpsError,
         }
     }
 }
 
-// impl From<I2cError> for BoardError {
-//     fn from(value: I2cError) -> Self {
-//         match value {
-//             _ => Self::I2CError,
-//         }
-//     }
-// }
-// pub struct BoardHAL<I2C> {
-//     temp_sensor: TempSensor<I2C>,
-// }
+pub async fn check_nrf24_connected<SPI: SpiDevice>(spi: &mut SPI) -> Result<bool, SPI::Error> {
+    // 0xFF is the NOP command; the nRF24L01+ always shifts out the STATUS register on the first byte.
+    // Default STATUS after power-on reset is 0x0E (0b0000_1110).
+    // Even if flags change, bit 7 is always 0, and uninitialized MISO lines read 0x00 or 0xFF.
+    let mut buf = [0xFFu8];
+    spi.transfer_in_place(&mut buf).await?;
+    let status = buf[0];
+
+    Ok(status != 0x00 && status != 0xFF && (status & 0x80) == 0)
+}
 
 pub mod helpers {
     use super::*;

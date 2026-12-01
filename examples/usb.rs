@@ -131,7 +131,9 @@ async fn wait_for_command(
         if x == Command::UnknownCommand {
             send_nack(channel).await?;
         } else {
-            // received a valid command
+            // Todo check if it is a R or W command
+
+            // if it is a write command send an ack
             send_ack(channel).await?;
         }
 

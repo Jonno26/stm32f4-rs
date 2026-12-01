@@ -54,7 +54,7 @@ def send_command(
     if len(payload) > MAX_PAYLOAD:
         raise ValueError(f"payload exceeds {MAX_PAYLOAD} bytes")
 
-    # Frame: [magic][payload length: u16 little-endian][command][payload]
+    # Frame: [magic][payload length: u16 big-endian][command][payload]
     frame = (
         bytes([MAGIC])
         + struct.pack(">H", len(payload))
