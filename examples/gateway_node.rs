@@ -1,8 +1,8 @@
 #![no_std]
 #![no_main]
 
-//! Polls `RX_NODE_ID` every 2 s over the link-layer protocol and logs the response.
-//! Pair with `rx_node`, which answers with a ~100-byte (4-fragment) response.
+//! Polls `RX_NODE_ID` every 2 s with `GetTelemetry`, stores the reply in a `Telemetry`
+//! and logs it over defmt. Pair with `rx_node`.
 
 use defmt::{Debug2Format, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDevice;
@@ -11,8 +11,8 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::Timer;
 use embedded_nrf24l01_async::NRF24L01;
-use stm32f4_rs::protocol::{GATEWAY_ID, Gateway, LinkConfig};
 pub use stm32f4_rs::prelude::*;
+use stm32f4_rs::protocol::{GATEWAY_ID, Gateway, LinkConfig};
 
 use defmt_rtt as _;
 #[cfg(debug_assertions)]
@@ -49,24 +49,42 @@ async fn main() {
         .unwrap_or_else(|err| core::panic!("nRF24L01 setup failed: {:?}", Debug2Format(&err)));
 
     let mut gateway = Gateway::<_, RESPONSE_BUF>::new(radio, LinkConfig::default());
-    info!("Gateway polling node {} every {} ms", RX_NODE_ID, POLL_INTERVAL_MS);
+    info!(
+        "Gateway polling node {} every {} ms",
+        RX_NODE_ID, POLL_INTERVAL_MS
+    );
 
-    let mut poll_count: u32 = 0;
+    // Last reading received from the node. Kept across polls so a failed poll leaves the
+    // previous value in place.
+    let mut telemetry: Option<Telemetry> = None;
+
+    let request = [Command::GetTelemetry as u8];
     loop {
-        poll_count = poll_count.wrapping_add(1);
-        let request = poll_count.to_be_bytes();
-
         match gateway.request(RX_NODE_ID, &request).await {
             Ok(response) => {
-                info!(
-                    "Poll {}: {} byte response: {=[u8]:a}",
-                    poll_count,
-                    response.len(),
-                    response
-                );
+                match Telemetry::from_bytes(response) {
+                    Some(reading) => {
+                        telemetry = Some(reading);
+                        info!(
+                            "Node {} telemetry: temp {} C, humidity {} %",
+                            RX_NODE_ID, reading.temp_c, reading.humidity
+                        );
+                    }
+                    None => warn!(
+                        "Node {} sent a malformed telemetry response ({} bytes): {}",
+                        RX_NODE_ID,
+                        response.len(),
+                        response
+                    ),
+                }
                 strobe_led(&mut red_led, 100).await;
             }
-            Err(err) => warn!("Poll {} failed: {:?}", poll_count, Debug2Format(&err)),
+            Err(err) => warn!(
+                "Poll to node: {} failed: {:?}. Last telemetry: {}",
+                RX_NODE_ID,
+                Debug2Format(&err),
+                telemetry
+            ),
         }
 
         Timer::after_millis(POLL_INTERVAL_MS).await;

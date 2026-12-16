@@ -18,6 +18,7 @@ use super::frame::{
     FrameError, GATEWAY_ID, GeneratorPolynomial, Header, MsgType, ShiftRegisterInitialState, crc16,
 };
 use crate::radio::{Radio, RadioError};
+use defmt::{debug, info, warn};
 
 /// Largest frame any supported radio may use (buffers are sized for this).
 pub const MAX_FRAME_LEN: usize = 255;
@@ -82,6 +83,10 @@ impl<E> From<FrameError> for LinkError<E> {
 /// beyond `msg.count()` are ignored, so a bitmap that over-reports missing
 /// fragments is safe.
 ///
+/// [11111111, 11111111, 11111111, 11111111] = send all frames
+///
+/// [00000000, 00000000, 00000000, 00000001] = send only the first frame
+///
 /// [`RadioError::NoAck`] is not treated as an error. The fragment is just counted
 /// as not delivered, because recovery happens at this layer (the gateway NACKs or
 /// resends the request). Any other radio error stops the send and is returned.
@@ -94,16 +99,22 @@ async fn send_fragments<R: Radio>(
     msg: &Fragmenter<'_>,
     which: u32,
 ) -> Result<u8, LinkError<R::Error>> {
+    // One scratch buffer, reused for every frame.
     let mut frame = [0u8; MAX_FRAME_LEN];
     let mut delivered = 0;
     for index in 0..msg.count() {
+        // Skip fragments not selected in the bitmap.
         if which & (1 << index) == 0 {
             continue;
         }
+        // Build header + data for this fragment, then send it.
         let len = msg.frame(index, &mut frame)?;
         match radio.transmit(dst, &frame[..len]).await {
             Ok(()) => delivered += 1,
+            // Lost frame: carry on with the rest. The receiver finds the gap and
+            // NACKs it, or the gateway resends the request.
             Err(RadioError::NoAck) => {}
+            // Driver/bus problem: no point sending the remaining fragments.
             Err(err) => return Err(err.into()),
         }
     }
@@ -262,7 +273,9 @@ impl<R: Radio, const N: usize> Node<R, N> {
     /// Create a node with id `id` that talks through `radio`.
     ///
     /// `id` must match the id the gateway sends to, and must not be
-    /// [`GATEWAY_ID`]. `N` sizes both the request reassembly buffer and the
+    /// [`GATEWAY_ID`].
+    ///
+    /// `N` sizes both the request reassembly buffer and the
     /// response cache, so it bounds the largest request and the largest response
     /// (each plus 2 bytes of CRC). Memory use is roughly `2 * N`.
     ///
@@ -312,16 +325,21 @@ impl<R: Radio, const N: usize> Node<R, N> {
         F: FnOnce(&[u8], &mut [u8]) -> usize,
     {
         let mut frame = [0u8; MAX_FRAME_LEN];
+        // Receive a frame
         let Some(len) = self.radio.receive(&mut frame, timeout).await? else {
             return Ok(NodeEvent::Idle);
         };
+        // Parse received frame into its header + payload
         let Ok((header, data)) = Header::decode(&frame[..len]) else {
             return Ok(NodeEvent::Idle);
         };
+
+        // frame is not meant for this node or we don't know where it was sent from
         if header.dst != self.id || header.src != GATEWAY_ID {
             return Ok(NodeEvent::Idle);
         }
 
+        // Check the type of message being sent
         match header.msg_type {
             MsgType::Request => self.on_request(&header, data, handler).await,
             MsgType::Nack => self.on_nack(&header, data).await,
@@ -351,7 +369,13 @@ impl<R: Radio, const N: usize> Node<R, N> {
     where
         F: FnOnce(&[u8], &mut [u8]) -> usize,
     {
+        // Before adding this fragment: does the reassembler already hold this exact
+        // request (same src + seq) in full? If so, this fragment is part of a
+        // gateway retry of a request we've already received.
         let was_complete = self.rx.is_collecting(header.src, header.seq) && self.rx.is_complete();
+
+        // Store the fragment. A new seq resets the reassembler first. Stop here if
+        // the fragment was rejected or more fragments are still to come.
         if self.rx.accept(header, data).is_err() || !self.rx.is_complete() {
             return Ok(NodeEvent::Idle);
         }
@@ -360,18 +384,34 @@ impl<R: Radio, const N: usize> Node<R, N> {
         if was_complete && header.more_fragments() {
             return Ok(NodeEvent::Idle);
         }
+        // All fragments are in: check the CRC and get the request payload (a view
+        // into the reassembler's buffer). A bad CRC is dropped; the gateway will time
+        // out and resend.
         let Ok(request) = self.rx.message() else {
             return Ok(NodeEvent::Idle);
         };
 
         let seq = header.seq;
+        // Already answered this seq? Then the gateway lost our response; resend it
+        // from the cache instead of running the handler (and the command) again.
         let replay = self.cache_seq == Some(seq);
+        // This is a new seq so need to write into the cache
         if !replay {
+            // Let the handler write straight into the cache. Limit it to what fits
+            // in one message and in the cache, and clamp its return value the same
+            // way in case it reports more than it was given.
+            // Choose min of either (min of either max message size or max buffer size for message
             let max = super::fragment::max_message_len(R::MTU).min(N);
+            // Choose min of either return from handler function or the max variable solved above
             self.cache_len = handler(request, &mut self.cache[..max]).min(max);
+            // debug!("length of response msg: {}", self.cache_len);
+            // Remember which seq this response answers, for replays and NACKs.
             self.cache_seq = Some(seq);
+            // debug!("cache seq is: {}", seq);
         }
 
+        // Send the cached response as a burst of fragments, all addressed to the
+        // gateway and carrying the request's seq.
         let response = Fragmenter::new(
             GATEWAY_ID,
             self.id,
@@ -380,6 +420,7 @@ impl<R: Radio, const N: usize> Node<R, N> {
             &self.cache[..self.cache_len],
             R::MTU,
         )?;
+        // u32::MAX selects every fragment.
         send_fragments(&mut self.radio, GATEWAY_ID, &response, u32::MAX).await?;
 
         Ok(if replay {
@@ -409,10 +450,16 @@ impl<R: Radio, const N: usize> Node<R, N> {
         header: &Header,
         data: &[u8],
     ) -> Result<NodeEvent, LinkError<R::Error>> {
-        // A NACK is a single-fragment message: 4-byte bitmap + CRC.
+        // A NACK is a single-fragment message: 4-byte bitmap + CRC. Its data must
+        // be exactly 6 bytes; anything else isn't a valid NACK. (Unlike requests,
+        // it doesn't go through the reassembler because it never spans fragments.)
         let &[b0, b1, b2, b3, c0, c1] = data else {
             return Ok(NodeEvent::Idle);
         };
+        // Ignore the NACK if:
+        // - the CRC over the bitmap doesn't match (same CRC as every message), or
+        // - it's for a different seq than the response we have cached, so we have
+        //   nothing to resend for it.
         if crc16(
             &[b0, b1, b2, b3],
             ShiftRegisterInitialState::AllOnes,
@@ -424,8 +471,18 @@ impl<R: Radio, const N: usize> Node<R, N> {
         {
             return Ok(NodeEvent::Idle);
         }
+        // Bit i set = gateway is missing response fragment i.
         let missing = u32::from_be_bytes([b0, b1, b2, b3]);
 
+        debug!(
+            "received a nack from gateway so resending the frames missing according to bitmap (1 = missing fragment) : {:b}",
+            missing
+        );
+
+        // Rebuild the fragmenter over the cached response. It produces exactly the
+        // same frames as the first time, so the resent fragments slot straight into
+        // the gateway's reassembler. send_fragments only sends the bits set in
+        // `missing`, and ignores bits past the last fragment.
         let response = Fragmenter::new(
             GATEWAY_ID,
             self.id,

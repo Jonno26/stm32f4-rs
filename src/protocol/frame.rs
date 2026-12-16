@@ -88,6 +88,8 @@ impl Header {
             .ok_or(FrameError::BufferTooSmall)?;
         out[0] = self.dst;
         out[1] = self.src;
+        // Type in the high nibble, flags in the low nibble (masked so stray high
+        // flag bits can't corrupt the type).
         out[2] = ((self.msg_type as u8) << 4) | (self.flags & 0x0F);
         out[3] = self.seq;
         out[4] = self.frag_index;
@@ -157,7 +159,10 @@ pub fn crc16(data: &[u8], init: ShiftRegisterInitialState, gen_p: GeneratorPolyn
     let gen_p: u16 = gen_p as u16;
 
     for &byte in data {
+        // Feed the next byte into the top 8 bits of the register (MSB first).
         crc ^= (byte as u16) << 8;
+        // Process those 8 bits one at a time: shift left, and if the bit shifted
+        // out was 1, XOR in the polynomial (polynomial division mod 2).
         for _ in 0..8 {
             crc = if crc & 0x8000 != 0 {
                 (crc << 1) ^ gen_p

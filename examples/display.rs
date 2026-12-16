@@ -71,7 +71,6 @@ async fn main(_spawner: Spawner) -> BoardResult<(), I2cDeviceError<i2c::Error>> 
 
     let external_i2c = board.external_i2c;
     // let external_i2c = helpers::i2c_scanner(external_i2c).await;
-
     // let internal_i2c = helpers::i2c_scanner(internal_i2c).await;
     // info!("after i2c bus scan");
     let i2c_bus = I2C_BUS.init(Mutex::new(internal_i2c));

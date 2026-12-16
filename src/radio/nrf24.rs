@@ -30,6 +30,15 @@ pub const fn nrf24_address(id: u8) -> [u8; 5] {
     [id, b'N', b'R', b'F', b'4']
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub enum Nrf24Power {
+    Neg18dbm = 0,
+    Neg12dbm = 1,
+    Neg6dbm = 2,
+    Zerodbm = 3,
+}
+
 /// Static radio settings. Both ends must use the same channel and data rate.
 #[derive(Clone, Copy)]
 pub struct Nrf24Config {
@@ -37,7 +46,7 @@ pub struct Nrf24Config {
     pub channel: u8,
     pub data_rate: DataRate,
     /// power: 0: -18 dBm, 3: 0 dBm
-    pub power: u8,
+    pub power: Nrf24Power,
     /// Auto-retransmit delay, in units of 250 µs above 250 µs (0..=15).
     pub retransmit_delay: u8,
     /// Auto-retransmit count (0..=15).
@@ -49,7 +58,7 @@ impl Default for Nrf24Config {
         Self {
             channel: crate::RF_CHANNEL,
             data_rate: DataRate::R250Kbps,
-            power: 0,
+            power: Nrf24Power::Neg18dbm,
             // 1500 µs: long enough for a 32-byte ACK at 250 kbps.
             retransmit_delay: 5,
             retransmit_count: 15,
@@ -94,7 +103,9 @@ where
         let own_addr = nrf24_address(own_id);
 
         standby.set_frequency(config.channel).await?;
-        standby.set_rf(&config.data_rate, config.power).await?;
+        standby
+            .set_rf(&config.data_rate, config.power as u8)
+            .await?;
         standby.set_crc(CrcMode::TwoBytes).await?;
         standby.set_address_width(5).await?;
         standby
