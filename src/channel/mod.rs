@@ -63,6 +63,61 @@ pub async fn read_frame<C: Channel>(
     Ok(payload_len)
 }
 
+/// Waits until a frame with a valid [`Command`] arrives on `channel`.
+///
+/// Returns the command and the payload length. The payload is in `payload[..len]`.
+///
+/// This function replies with a NACK to frames it rejects, then keeps waiting:
+/// - frames with an unknown command byte,
+/// - malformed frames (bad magic, or a payload longer than [`MAX_PAYLOAD`]).
+///
+/// A valid command gets no reply from this function. The caller must answer it once
+/// the command has been handled, with [`send_response`] or [`send_nack`], so that the
+/// host gets exactly one reply per frame.
+///
+/// # Errors
+/// Returns transport errors, such as a USB disconnect. Frame errors are handled here
+/// and are not returned.
+pub async fn wait_for_command<C: Channel>(
+    channel: &mut C,
+    payload: &mut [u8; MAX_PAYLOAD],
+) -> Result<(Command, usize), ChannelError> {
+    let mut raw_command = 0u8;
+    loop {
+        match read_frame(channel, &mut raw_command, payload).await {
+            Ok(payload_len) => {
+                let command = Command::convert_from(raw_command);
+                if command != Command::UnknownCommand {
+                    return Ok((command, payload_len));
+                }
+                warn!("Rejected unknown command 0x{:02X}", raw_command);
+            }
+            Err(ChannelError::FrameError(err)) => warn!("Rejected malformed frame: {}", err),
+            Err(err) => return Err(err),
+        }
+        send_nack(channel).await?;
+    }
+}
+
+/// Sends an ACK frame that carries `payload`, such as the result of a command.
+///
+/// # Errors
+/// [`FrameError::PayloadTooLarge`] if `payload` is longer than [`MAX_PAYLOAD`]. In that
+/// case nothing is sent. Otherwise, transport errors from the channel.
+pub async fn send_response<C: Channel>(
+    channel: &mut C,
+    payload: &[u8],
+) -> Result<(), ChannelError> {
+    if payload.len() > MAX_PAYLOAD {
+        return Err(FrameError::PayloadTooLarge.into());
+    }
+    let [len_hi, len_lo] = (payload.len() as u16).to_be_bytes();
+    channel
+        .write_all(&[MAGIC, len_hi, len_lo, ACK_COMMAND])
+        .await?;
+    channel.write_all(payload).await
+}
+
 pub async fn send_ack<C: Channel>(channel: &mut C) -> Result<(), ChannelError> {
     // [magic, length low, length high, command]
     channel.write_all(&[MAGIC, 0, 0, ACK_COMMAND]).await
@@ -87,19 +142,20 @@ pub async fn send_nack<C: Channel>(channel: &mut C) -> Result<(), ChannelError> 
 //     Ok(())
 // }
 
-#[derive(Debug)]
+#[derive(Debug, defmt::Format)]
 pub enum FrameError {
     // Channel(ChannelError),
     BadMagic,
     PayloadTooLarge,
 }
 
-#[derive(Debug)]
+#[derive(Debug, defmt::Format)]
 pub enum ChannelError {
     USB,
     UART,
     RTT,
     FrameError(FrameError),
+    UnknownCommand,
 }
 
 impl From<FrameError> for ChannelError {

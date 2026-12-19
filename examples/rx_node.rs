@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-//! Node `RX_NODE_ID`: only transmits when polled by the gateway. Answers
+//! Node `RX1_NODE_ID`: only transmits when polled by the gateway. Answers
 //! `GetTelemetry` / `GetTemp` / `GetHumidity` from a `Telemetry` snapshot refreshed
 //! before each poll.
 
@@ -53,12 +53,12 @@ async fn main() {
     let standby = NRF24L01::new(ce, spi_device).await.unwrap_or_else(|err| {
         core::panic!("nRF24L01 initialization failed: {:?}", Debug2Format(&err))
     });
-    let radio = Nrf24Radio::new(standby, RX_NODE_ID, Nrf24Config::default())
+    let radio = Nrf24Radio::new(standby, RX1_NODE_ID, Nrf24Config::default())
         .await
         .unwrap_or_else(|err| core::panic!("nRF24L01 setup failed: {:?}", Debug2Format(&err)));
 
-    let mut node = Node::<_, MESSAGE_BUF>::new(radio, RX_NODE_ID);
-    info!("Node {} waiting for polls", RX_NODE_ID);
+    let mut node = Node::<_, MESSAGE_BUF>::new(radio, RX1_NODE_ID);
+    info!("Node {} waiting for polls", RX1_NODE_ID);
 
     let mut telem = Telemetry::default();
 

@@ -54,7 +54,9 @@ pub const MAX_M10S_SYNC_BYTE2: u8 = 0x62;
 
 pub const RF_CHANNEL: u8 = 76;
 /// Node id of the example rx_node (gateway is `protocol::GATEWAY_ID`).
-pub const RX_NODE_ID: u8 = 0x01;
+pub const RX1_NODE_ID: u8 = 0x01;
+pub const RX2_NODE_ID: u8 = 0x01;
+pub const RX_NODES: [u8; 2] = [RX1_NODE_ID, RX2_NODE_ID];
 
 pub type BoardResult<T, BUS> = Result<T, BoardError<BUS>>;
 

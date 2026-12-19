@@ -1,5 +1,5 @@
 #[repr(u8)]
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, defmt::Format)]
 pub enum Command {
     /// Temperature and humidity together, as a [`Telemetry`] (see [`Telemetry::to_bytes`]).
     GetTelemetry = 0,
