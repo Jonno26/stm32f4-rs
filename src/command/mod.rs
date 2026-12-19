@@ -6,7 +6,10 @@ pub enum Command {
     GetTemp = 1,
     GetHumidity = 2,
     GetGpsCord = 3,
-    UnknownCommand = 4,
+    /// "Are you alive?" The node answers with [`NodeStatus::Ok`] and no data.
+    Ping = 4,
+    /// Any byte that isn't one of the commands above. Never sent on the wire.
+    UnknownCommand = 0xFF,
 }
 
 impl Command {
@@ -16,7 +19,36 @@ impl Command {
             1 => Command::GetTemp,
             2 => Command::GetHumidity,
             3 => Command::GetGpsCord,
+            4 => Command::Ping,
             _ => Command::UnknownCommand,
+        }
+    }
+}
+
+/// First byte of every node response: `[status][data]`.
+///
+/// The radio link has no NACK of its own, so a node reports a request it can't handle
+/// with a non-[`NodeStatus::Ok`] status. The gateway turns that into a NACK to the host.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
+pub enum NodeStatus {
+    /// The command was handled. The data that follows is the result.
+    Ok = 0,
+    /// The command byte isn't one this node knows. No data follows.
+    UnknownCommand = 1,
+    /// The node knows the command but can't carry it out, for example a sensor it
+    /// doesn't have. No data follows.
+    Unsupported = 2,
+}
+
+impl NodeStatus {
+    /// Decodes a status byte. Returns `None` for an unknown status.
+    pub fn from_u8(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(NodeStatus::Ok),
+            1 => Some(NodeStatus::UnknownCommand),
+            2 => Some(NodeStatus::Unsupported),
+            _ => None,
         }
     }
 }

@@ -2,17 +2,21 @@
 #![no_main]
 
 //! USB-to-radio gateway. Waits for command frames from the host over USB CDC-ACM
-//! (see `other/command.py`) and forwards each valid command to the node the host
-//! names in the frame, so one host can query any node. The node's response goes back
-//! to the host in an ACK frame. If the radio request fails, the host gets a NACK.
-//! Pair with `rx_node`.
+//! (see `node-orchestrator`) and forwards each valid command to the node the host
+//! names in the frame, so one host can query any node. Pair with `rx_node`.
 //!
 //! Host frame: `[MAGIC][payload len: u16 BE][command][node id][data]`. The node id is
 //! the first payload byte and is counted in the payload length. It must be one of
 //! `RX_NODES`.
 //!
 //! The gateway takes the node id out and uses it as the request's destination. The
-//! radio request sent to that node is `[command][data]`.
+//! radio request sent to that node is `[command][data]`, and the node answers
+//! `[NodeStatus][result]`.
+//!
+//! Reply to the host:
+//! - ACK with `result` as the payload, if the node's status is `Ok`;
+//! - NACK with a 1-byte `NackReason` otherwise: the node didn't know or couldn't run
+//!   the command, the node is unknown or unreachable, or the frame was malformed.
 
 use defmt::{Debug2Format, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDevice;
@@ -109,6 +113,7 @@ async fn main() {
 
     let command_fut = async {
         loop {
+            debug!("waiting for host connection");
             channel.wait_connection().await;
             info!("Host connected; forwarding commands to nodes");
             if let Err(err) = serve_commands(&mut channel, &mut gateway, &mut red_led).await {
@@ -143,19 +148,21 @@ async fn serve_commands<C: Channel, R: Radio, const N: usize>(
     let mut request = [0u8; MAX_PAYLOAD];
 
     loop {
+        debug!("waiting for command from host");
         let (command, payload_len) = wait_for_command(channel, &mut payload).await?;
         // The first payload byte is the destination node; the rest is the data to send.
         // An empty payload has no node id, so reject it rather than read a stale byte.
         let Some((&node_id, data)) = payload[..payload_len].split_first() else {
             warn!("Rejected command {}: no node id in payload", command);
-            send_nack(channel).await?;
+            send_nack(channel, NackReason::UnknownNode).await?;
             continue;
         };
+
         // Reject unknown nodes here so the host gets a reply instead of waiting on a
         // radio request that can't succeed.
         if !RX_NODES.contains(&node_id) {
             warn!("Rejected command {}: unknown node {}", command, node_id);
-            send_nack(channel).await?;
+            send_nack(channel, NackReason::UnknownNode).await?;
             continue;
         }
 
@@ -167,19 +174,8 @@ async fn serve_commands<C: Channel, R: Radio, const N: usize>(
         request[0] = command as u8;
         request[1..=data.len()].copy_from_slice(data);
 
-        match gateway.request(node_id, &request[..=data.len()]).await {
-            Ok(response) => {
-                log_response(node_id, command, response);
-                match send_response(channel, response).await {
-                    // The node's response is larger than a host frame can carry.
-                    Err(ChannelError::FrameError(err)) => {
-                        warn!("Can't forward {}-byte response: {}", response.len(), err);
-                        send_nack(channel).await?;
-                    }
-                    result => result?,
-                }
-                strobe_led(led, 100).await;
-            }
+        let response = match gateway.request(node_id, &request[..=data.len()]).await {
+            Ok(response) => response,
             Err(err) => {
                 warn!(
                     "Request {} to node {} failed: {:?}",
@@ -187,9 +183,44 @@ async fn serve_commands<C: Channel, R: Radio, const N: usize>(
                     node_id,
                     Debug2Format(&err)
                 );
-                send_nack(channel).await?;
+                send_nack(channel, NackReason::NodeUnreachable).await?;
+                continue;
             }
+        };
+
+        let result = match node_result(response) {
+            Ok(result) => result,
+            Err(reason) => {
+                warn!("Node {} rejected {}: {}", node_id, command, reason);
+                send_nack(channel, reason).await?;
+                continue;
+            }
+        };
+
+        log_response(node_id, command, result);
+        match send_response(channel, result).await {
+            // The node's result is larger than a host frame can carry.
+            Err(ChannelError::FrameError(err)) => {
+                warn!("Can't forward {}-byte response: {}", result.len(), err);
+                send_nack(channel, NackReason::ResponseTooLarge).await?;
+            }
+            result => result?,
         }
+        strobe_led(led, 100).await;
+    }
+}
+
+/// Splits a node response, `[status][data]`, and returns the data if the status is
+/// `NodeStatus::Ok`. Otherwise returns the reason to NACK the host with.
+fn node_result(response: &[u8]) -> Result<&[u8], NackReason> {
+    let (&status, data) = response
+        .split_first()
+        .ok_or(NackReason::MalformedResponse)?;
+    match NodeStatus::from_u8(status) {
+        Some(NodeStatus::Ok) => Ok(data),
+        Some(NodeStatus::UnknownCommand) => Err(NackReason::UnknownCommand),
+        Some(NodeStatus::Unsupported) => Err(NackReason::Unsupported),
+        None => Err(NackReason::MalformedResponse),
     }
 }
 

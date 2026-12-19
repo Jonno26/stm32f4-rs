@@ -3,7 +3,8 @@
 
 //! Node `RX1_NODE_ID`: only transmits when polled by the gateway. Answers
 //! `GetTelemetry` / `GetTemp` / `GetHumidity` from a `Telemetry` snapshot refreshed
-//! before each poll.
+//! before each poll, and `Ping` with an empty OK. Each response starts with a
+//! `NodeStatus` byte, so commands it can't handle are reported back to the host.
 
 use defmt::{Debug2Format, info, warn};
 use embassy_embedded_hal::shared_bus::asynch::spi::SpiDevice;
@@ -111,36 +112,51 @@ async fn main() {
 /// - telem: the latest sensor snapshot. Values are not read live (see `Telemetry`).
 ///
 /// The returned usize tells the node how much of the buffer was filled; it is stored in cache_len.
-/// - `GetTelemetry` replies with the whole snapshot (`Telemetry::to_bytes`, 8 bytes).
-/// - `GetTemp` / `GetHumidity` reply with the single value as a big-endian `f32` (4 bytes).
-/// - Unknown or empty requests get an empty (0-byte) response.
+///
+/// Every response is `[status][data]`, where status is a `NodeStatus`. The gateway sends
+/// `data` to the host in an ACK when status is `Ok`, and sends a NACK otherwise.
+/// - `GetTelemetry`: `Ok` and the whole snapshot (`Telemetry::to_bytes`, 8 bytes).
+/// - `GetTemp` / `GetHumidity`: `Ok` and the single value as a big-endian `f32` (4 bytes).
+/// - `Ping`: `Ok` and no data.
+/// - `GetGpsCord`: `Unsupported`, because this node has no GPS.
+/// - Unknown or empty requests: `UnknownCommand`.
 fn build_response(request: &[u8], response: &mut [u8], telem: &Telemetry) -> usize {
-    debug!("received request bytes: {}", request);
     let command = match request.first() {
         Some(&cmd) => Command::convert_from(cmd),
         None => Command::UnknownCommand,
     };
+    debug!("received command: {}", command);
 
-    debug!(
-        "rx node temp: {}, humidity: {}",
-        telem.temp_c, telem.humidity
-    );
-
-    match command {
-        Command::GetTelemetry => write_bytes(response, &telem.to_bytes()),
-        Command::GetTemp => write_bytes(response, &telem.temp_c.to_be_bytes()),
-        Command::GetHumidity => write_bytes(response, &telem.humidity.to_be_bytes()),
-        _ => 0,
-    }
-}
-
-/// Copies `bytes` to the start of `response` and returns how many were written, or 0 if
-/// `response` is too small to hold them all.
-fn write_bytes(response: &mut [u8], bytes: &[u8]) -> usize {
-    let Some(out) = response.get_mut(..bytes.len()) else {
+    let Some((status_byte, data)) = response.split_first_mut() else {
+        // No room even for the status byte; the link layer never does this.
         return 0;
     };
-    out.copy_from_slice(bytes);
-    debug!("response is: {}", out);
-    bytes.len()
+
+    let (status, data_len) = match command {
+        Command::GetTelemetry => write_data(data, &telem.to_bytes()),
+        Command::GetTemp => write_data(data, &telem.temp_c.to_be_bytes()),
+        Command::GetHumidity => write_data(data, &telem.humidity.to_be_bytes()),
+        Command::Ping => (NodeStatus::Ok, 0),
+        Command::GetGpsCord => (NodeStatus::Unsupported, 0),
+        Command::UnknownCommand => {
+            warn!("Unknown command byte {:?} from gateway", request.first());
+            (NodeStatus::UnknownCommand, 0)
+        }
+    };
+
+    *status_byte = status as u8;
+    debug!("response: {}, {} data bytes", status, data_len);
+    1 + data_len
+}
+
+/// Copies `bytes` to the start of `data`. Returns `Ok` and the length, or `Unsupported`
+/// and 0 if `data` is too small to hold them all.
+fn write_data(data: &mut [u8], bytes: &[u8]) -> (NodeStatus, usize) {
+    match data.get_mut(..bytes.len()) {
+        Some(out) => {
+            out.copy_from_slice(bytes);
+            (NodeStatus::Ok, bytes.len())
+        }
+        None => (NodeStatus::Unsupported, 0),
+    }
 }

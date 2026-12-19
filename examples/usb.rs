@@ -129,7 +129,7 @@ async fn wait_for_command(
 
         let x = Command::convert_from(command);
         if x == Command::UnknownCommand {
-            send_nack(channel).await?;
+            send_nack(channel, NackReason::UnknownCommand).await?;
         } else {
             // Todo check if it is a R or W command
 

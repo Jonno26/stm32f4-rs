@@ -13,6 +13,9 @@ const NACK_COMMAND: u8 = 0x81;
 
 // Command Frame Format
 // [MAGIC: u8][PAYLOAD_LEN: u16 big-endian][COMMAND: u8][PAYLOAD]
+//
+// Replies use the same format. ACK_COMMAND carries the result as its payload;
+// NACK_COMMAND carries one byte, a `NackReason`.
 
 pub trait Channel {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ChannelError>;
@@ -48,7 +51,7 @@ pub async fn read_frame<C: Channel>(
     if header[0] != MAGIC {
         return Err(ChannelError::FrameError(FrameError::BadMagic));
     }
-    info!("received header: {}", header);
+    info!("received header: {:X}", header);
 
     let payload_len = u16::from_be_bytes([header[1], header[2]]) as usize;
     if payload_len > payload.len() {
@@ -68,8 +71,9 @@ pub async fn read_frame<C: Channel>(
 /// Returns the command and the payload length. The payload is in `payload[..len]`.
 ///
 /// This function replies with a NACK to frames it rejects, then keeps waiting:
-/// - frames with an unknown command byte,
-/// - malformed frames (bad magic, or a payload longer than [`MAX_PAYLOAD`]).
+/// - frames with an unknown command byte ([`NackReason::UnknownCommand`]),
+/// - malformed frames: bad magic, or a payload longer than [`MAX_PAYLOAD`]
+///   ([`NackReason::MalformedFrame`]).
 ///
 /// A valid command gets no reply from this function. The caller must answer it once
 /// the command has been handled, with [`send_response`] or [`send_nack`], so that the
@@ -92,10 +96,14 @@ pub async fn wait_for_command<C: Channel>(
                 }
                 warn!("Rejected unknown command 0x{:02X}", raw_command);
             }
-            Err(ChannelError::FrameError(err)) => warn!("Rejected malformed frame: {}", err),
+            Err(ChannelError::FrameError(err)) => {
+                warn!("Rejected malformed frame: {}", err);
+                send_nack(channel, NackReason::MalformedFrame).await?;
+                continue;
+            }
             Err(err) => return Err(err),
         }
-        send_nack(channel).await?;
+        send_nack(channel, NackReason::UnknownCommand).await?;
     }
 }
 
@@ -123,9 +131,37 @@ pub async fn send_ack<C: Channel>(channel: &mut C) -> Result<(), ChannelError> {
     channel.write_all(&[MAGIC, 0, 0, ACK_COMMAND]).await
 }
 
-pub async fn send_nack<C: Channel>(channel: &mut C) -> Result<(), ChannelError> {
-    // [magic, length low, length high, command]
-    channel.write_all(&[MAGIC, 0, 0, NACK_COMMAND]).await
+/// Sends a NACK frame whose 1-byte payload says why: `[MAGIC, 0, 1, NACK, reason]`.
+pub async fn send_nack<C: Channel>(
+    channel: &mut C,
+    reason: NackReason,
+) -> Result<(), ChannelError> {
+    channel
+        .write_all(&[MAGIC, 0, 1, NACK_COMMAND, reason as u8])
+        .await
+}
+
+/// Why a request failed. Sent to the host as the 1-byte payload of every NACK frame.
+///
+/// The host keeps a copy of these values (`node-orchestrator/src/protocol.rs`). Change
+/// both together.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
+pub enum NackReason {
+    /// The command byte isn't one the gateway or the node knows.
+    UnknownCommand = 1,
+    /// The node knows the command but can't carry it out.
+    Unsupported = 2,
+    /// The frame's node id is missing or isn't one of the gateway's `RX_NODES`.
+    UnknownNode = 3,
+    /// The radio request got no complete answer from the node after all retries.
+    NodeUnreachable = 4,
+    /// The host's frame was malformed: bad magic or an oversized payload.
+    MalformedFrame = 5,
+    /// The node's response is larger than a host frame can carry.
+    ResponseTooLarge = 6,
+    /// The node's response had no status byte or an unknown status.
+    MalformedResponse = 7,
 }
 
 // async fn serve_one<C: Channel>(channel: &mut C) -> Result<(), FrameError> {
@@ -155,7 +191,6 @@ pub enum ChannelError {
     UART,
     RTT,
     FrameError(FrameError),
-    UnknownCommand,
 }
 
 impl From<FrameError> for ChannelError {
